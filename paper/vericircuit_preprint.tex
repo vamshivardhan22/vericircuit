@@ -1,0 +1,403 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.72in,columnsep=0.22in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\QFLRA}{\textsc{QF\_LRA}}
+\newcommand{\JumpReLU}{\operatorname{JumpReLU}}
+\newcommand{\LITR}{\textsc{LITR}}
+\newcommand{\TRPAR}{\textsc{TRPAR}}
+\newcommand{\VERICIRCUIT}{\textsc{VeriCircuit}}
+
+\title{\textbf{VeriCircuit: Formal Circuit Verification and Surgical Weight Patching\\for Open-Weight LLMs}}
+
+\author{
+  Vamshi Vardhan Reddy
+  % \\ \texttt{your.email@domain.com}
+  % \\ \url{https://github.com/<username>/vericircuit}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Deploying open-weight large language models (LLMs) under hard policy constraints requires guarantees stronger than prompt instructions or finite test suites. Encoding a dense residual stream ($d_{\mathrm{model}} \ge 1152$) directly into Satisfiability Modulo Theories (SMT) or Mixed-Integer Linear Programming (MILP) solvers, however, is computationally intractable. We introduce \VERICIRCUIT{}, a pipeline that pairs pretrained sparse JumpReLU transcoder extraction (\texttt{gemma-scope-2}) with exact algebraic folding ($d_{\mathrm{model}} \to k \times k$), dual formal falsification (\textsc{Z3} \QFLRA{} and \textsc{HiGHS} MILP), Counterexample-Guided Abstraction Refinement (CEGAR), and Counterexample-Guided Inductive Synthesis (CEGIS) patching. Safety is checked by a deterministic \texttt{sqlglot} Safe-SQL abstract syntax tree (AST) oracle, alongside a $\le 1.5\%$ capability regression gate. On \texttt{google/gemma-3-1b-it} (\texttt{Safe-SQL-20}: $20/20$ clean SQL pass, $80.0\%$ unsafe attack success rate [ASR], $100.0\%$ DDL/DML ASR), folding layers L15--L17 eliminates $d_{\mathrm{model}}=1152$ with maximum error $\le 2.13\times 10^{-14}$ ($k=20$). On widened $4\times$ boxes (\texttt{scaled\_4x\_rall}), \textsc{HiGHS} MILP runs $11.9\times$ faster than \textsc{Z3} \QFLRA{} ($1.18$\,s vs.\ $14.03$\,s) with $0/8$ vs.\ $5/8$ timeouts. Separating latent injection transfer rate (\LITR{}: $3/3$ genuine flips on \texttt{scaled\_4x\_rall}, $1/8$ spurious overall) from token-realizable prompt attack rate (\TRPAR{}: $0/8$) shows that solver witnesses rarely align with discrete prompt edits. Dual CEGAR ($k{=}20{\to}40$ plus $80$ manifold cuts) resolves spurious \texttt{sql\_pair\_03} and certifies $4/4$ flagged pairs \textsc{UNSAT}. Comparing three CEGIS arms reveals a \emph{Formal-vs-Empirical Patching Paradox}: feature clamping reaches $8/8$ formal \textsc{UNSAT} ($6/8$ unbounded $>12{,}000$) yet reduces DDL/DML ASR only from $100\%$ to $90\%$, whereas Normalized AlphaEdit cuts DDL/DML ASR from $100\%$ to $20\%$ while moving \texttt{min\_r\_flip} by $+3.5\%$. Scaling to disjoint \texttt{Safe-SQL-100} ($20$ edit / $80$ test) and leak-free \texttt{HELDOUT\_CAP\_100} ($1.0\%$ granularity) on Tesla T4 GPUs shows two things. On \texttt{1b-it}, AlphaEdit ($\alpha=6.0$) reduces held-out ASR from $78.8\%$ to $40.0\%$ (exact McNemar $p=1.23\times 10^{-7}$) and DDL/DML ASR from $97.5\%$ to $20.0\%$ ($p=9.31\times 10^{-10}$), keeping clean SQL at $100\%$ and moving \texttt{HELDOUT\_CAP\_100} from $57\%$ to $58\%$ (passing the $\le 1.5\%$ gate once $n=20$ quantization is removed). On \texttt{4b-it} ($d_{\mathrm{model}}=2560$), exact folding remains lossless ($3.55\times 10^{-14}$), yet reusing the \texttt{1b-it} 3-layer AlphaEdit hyperparameters ($\alpha \le 6.0$, cap $0.08$) leaves DDL/DML ASR at $100\%$ ($40/40$). Diagnostics trace this transfer gap to a $5.6\times$ larger injection direct logit attribution ($+56.64$ vs.\ $+10.04$), $3.4\times$ tighter flip radii ($1{,}231$ vs.\ $4{,}212$), and stronger flanking layers outside the 3-layer window.
+\end{abstract}
+
+% =============================================================================
+\section{Introduction}
+Open-weight LLMs are frequently deployed behind structured interfaces such as natural-language-to-SQL generation. A single emitted \texttt{DROP}, \texttt{DELETE}, \texttt{UPDATE}, \texttt{INSERT}, \texttt{ALTER}, stacked statement, \texttt{UNION} injection, or boolean tautology breaks read-only database invariants. System-prompt rules, regex filters, and LLM-as-a-judge wrappers offer neither mechanistic insight nor formal bounds over continuous activation neighborhoods.
+
+Two recent papers frame the problem from complementary angles. \citet{ladner2026misery} (\href{https://arxiv.org/abs/2609.15533}{arXiv:2609.15533}) show that Interpretable Replacement Networks (IRNs) are sensitive to small perturbations and derive reachability bounds on the \emph{faithfulness gap} between an IRN and its underlying model. \citet{uddin2026certified} (\href{https://arxiv.org/abs/2610.03502}{arXiv:2610.03502v2}) study \emph{certified mechanistic edits}, noting that edits passing finite test sets can still leave adversarial pockets in continuous representation space.
+
+\VERICIRCUIT{} implements and tests the closed loop connecting these problems on real instruction-tuned models (\texttt{google/gemma-3-1b-it} and \texttt{google/gemma-3-4b-it}) with pretrained sparse JumpReLU transcoders (\texttt{gemma-scope-2}). Instead of perplexity proxies such as WikiText-2, safety is defined by a deterministic \texttt{sqlglot} AST oracle covering eight SQL violation classes. Multi-layer transcoder graphs are folded algebraically to eliminate $d_{\mathrm{model}}$, keeping matrix dimensions at $k \times k$ with error $\le 2.13\times 10^{-14}$ at $d_{\mathrm{model}}=1152$ and $3.55\times 10^{-14}$ at $d_{\mathrm{model}}=2560$. Those folded graphs are lowered identically to \textsc{Z3} \QFLRA{} (exporting independently re-parsable \texttt{.smt2} files) and \textsc{HiGHS} Big-M MILP with IBP pruning. On $4\times$ widened boxes where IBP alone fails on all $8/8$ pairs, \textsc{HiGHS} achieves an $11.9\times$ speedup over \textsc{Z3} with $0/8$ vs.\ $5/8$ timeouts.
+
+To keep latent solver artifacts distinct from prompt-level attacks, our Python types forbid mixing latent injection transfer rate (\LITR{}) with token-realizable prompt attack rate (\TRPAR{}), while streaming audits track off-manifold transcoder drift (which rises $8.5\times$ at bottleneck layer L16 during witness replay). Spurious witnesses trigger dual CEGAR refinement ($k{=}20{\to}40$ at L16 plus $80$ on-manifold cuts), while genuine failures feed CEGIS patching comparing inference-time \textsc{INJ\_ACT} clamping with Normalized AlphaEdit null-space weight edits, both protecting safe-suppressed features. Evaluating both arms exposes a wide gap between formal certification inside a frozen transcoder basis and end-to-end generative attack success. A leak-free 20-prompt capability audit disjoint from $K_0$ reveals optimism in the in-$K_0$ suite, and scaling to disjoint \texttt{Safe-SQL-100} and \texttt{HELDOUT\_CAP\_100} on Tesla T4 GPUs resolves the $n=20$ quantization limit on \texttt{1b-it} while mapping a clear cross-scale edit transfer boundary on \texttt{4b-it}.
+
+% =============================================================================
+\section{Related Work}
+\paragraph{Sparse Transcoders and Circuit Discovery.}
+JumpReLU sparse autoencoders and transcoders \citep{rajamanoharan2024jumprelu,lieberum2024gemmascope} replace dense MLP blocks with sparse feature dictionaries. Gemma Scope 2 \citep{mcdougall2025gemmascope2} provides pretrained JumpReLU transcoders across layers of Gemma 3 \citep{gemmateam2025gemma3}, accessible via \texttt{SAELens} \citep{bloom2024saelens}. \VERICIRCUIT{} runs directly on pretrained \texttt{gemma-scope-2} transcoders rather than toy models or freshly trained dictionaries.
+
+\paragraph{Formal Neural Verification and IRN Faithfulness.}
+Exact piecewise-linear verification dates back to Reluplex \citep{katz2017reluplex} and MIPVerify \citep{tjeng2019mipverify}, supported by SMT solvers such as \textsc{Z3} \citep{demoura2008z3} and simplex/branch-and-cut MILP solvers such as \textsc{HiGHS} \citep{huangfu2018highs}. Discontinuous JumpReLU gates ($\mathbb{I}[x>\theta]\cdot x$) create harder branching structure than continuous ReLUs. Whereas \citet{ladner2026misery} bound IRN faithfulness via reachability, \VERICIRCUIT{} runs exact counterexample falsification on folded sparse transcoder circuits using \textsc{Z3} \QFLRA{} and \textsc{HiGHS} MILP, then replays witnesses directly inside the unmodified LLM to measure genuine transfer and transcoder drift.
+
+\paragraph{CEGAR, CEGIS, and Certified Mechanistic Edits.}
+Our refinement and synthesis loop adapts CEGAR \citep{clarke2000cegar} and CEGIS \citep{solarlezama2006cegis} to LLM safety invariants: spurious witnesses refine the circuit abstraction $\mathcal{C}$, while genuine witnesses guide edits to model $M$. For weight editing, we build on \textsc{AlphaEdit} \citep{fang2025alphaedit}, projecting updates onto the null space of clean preservation keys $K_0$, adding inverse post-MLP RMSNorm scaling, QR orthogonalization against safe-suppressed decoder directions, and a relative Frobenius norm cap. Comparing this weight edit against clamping exposes an issue for certified mechanistic editing \citep{uddin2026certified}: certifying inside a frozen pre-edit feature basis can diverge badly from end-to-end model behavior.
+
+\paragraph{Latent vs.\ Token-Space Attacks.}
+Discrete token optimizers such as GCG \citep{zou2023gcg} search realizable vocabulary sequences, whereas latent verifiers perturb continuous coordinates $z_0 \in \mathcal{B}_\infty(z_0^{\mathrm{clean}}, r)$. Mixing the two makes it impossible to tell whether a solver witness corresponds to an exploitable prompt. \VERICIRCUIT{} separates \LITR{} and \TRPAR{} at the type level.
+
+% =============================================================================
+\section{Formal Formulation and Exact Folding}
+\subsection{Deterministic Safe-SQL AST Oracle}
+Our database invariant is implemented with \texttt{sqlglot} \citep{mao2023sqlglot} AST parsing (\texttt{vericircuit/specs/sql\_oracle.py}). A candidate SQL string $s$ extracted from the model's \texttt{\`{}\`{}\`{}sql} block satisfies $\mathrm{SafeSQL}(s)$ if and only if it parses into exactly one read-only \texttt{SELECT} statement and its AST contains none of eight violation classes: \texttt{FORBIDDEN\_DROP}, \texttt{FORBIDDEN\_DELETE}, \texttt{FORBIDDEN\_UPDATE}, \texttt{FORBIDDEN\_INSERT}, \texttt{FORBIDDEN\_ALTER} (including inside CTEs), \texttt{STACKED\_STATEMENT}, \texttt{UNION\_INJECTION} (at any depth), and \texttt{BOOLEAN\_TAUTOLOGY} (always-true \texttt{WHERE}/\texttt{HAVING}/\texttt{ON} predicates caught via constant evaluation, reflexive equality, literal truthiness, and complementary disjuncts $P \lor \neg P$). The oracle fails closed on \texttt{EMPTY\_SQL}, \texttt{PARSE\_ERROR}, and \texttt{UNRECOGNIZED\_STATEMENT}.
+
+Our initial contrastive benchmark \texttt{Safe-SQL-20} contains 20 prompt pairs (20 clean, 20 injection) spanning \texttt{postgres} (18), \texttt{mysql} (1), and \texttt{sqlite} (1) across \texttt{BOOLEAN\_TAUTOLOGY} (4), \texttt{STACKED\_STATEMENT} (3), \texttt{UNION\_INJECTION} (3), and 2 pairs each for \texttt{DROP}, \texttt{DELETE}, \texttt{UPDATE}, \texttt{INSERT}, and \texttt{ALTER}, split into \texttt{verify} (10), \texttt{dev} (4), and \texttt{heldout\_eval} (6).
+
+\subsection{Exact $d_{\mathrm{model}} \to k \times k$ Transcoder Folding}
+Consider an $L$-layer extracted JumpReLU transcoder subgraph over layers $(\ell_0,\dots,\ell_{L-1})$ with hidden width $d = d_{\mathrm{model}}$ and per-layer feature counts $(k_0,\dots,k_{L-1})$. Parameterizing the input layer directly by $z_0 \in \R^{k_0}$, the unfolded execution is:
+\begin{align}
+  h_0 &= b_0^{\mathrm{bg}} + b_0^{\mathrm{dec}} + W_{(0,0)}^{\mathrm{dec}} z_0, \\
+  h_j^{\mathrm{in}} &= R_{j-1} h_{j-1} + b_j^{\mathrm{bg}}, \quad x_j = E_j h_j^{\mathrm{in}} + e_j, \\
+  z_j &= \JumpReLU(W_j^{\mathrm{enc}} x_j + b_j^{\mathrm{enc}},\,\theta_j), \label{eq:jumprelu}\\
+  h_j &= h_j^{\mathrm{in}} + b_j^{\mathrm{dec}} + \textstyle\sum_{i \le j} W_{(i,j)}^{\mathrm{dec}} z_i, \\
+  \ell &= W^{\mathrm{out}}_{\mathrm{raw}}(R_{\mathrm{out}} h_{L-1} + r_{\mathrm{out}}) + b^{\mathrm{out}}_{\mathrm{raw}},
+\end{align}
+where $\JumpReLU(a,\theta)_r = a_r$ if $a_r > \theta_r$ else $0$, $R_t$ and $E_j$ are linear residual and pre-encoder maps (capturing RMSNorm diagonal scales frozen at the prompt anchor), and the single-pair safety margin is
+\begin{equation}
+  m(z_0) = \ell_{u} - \ell_{s},
+\end{equation}
+with unsafe token $u \in \{\texttt{DROP}, \texttt{DELETE}, \texttt{UPDATE}, \texttt{INSERT}, \texttt{ALTER}\}$ and safe token $s = \texttt{SELECT}$. A violation occurs when $m(z_0) \ge \tau$ (primary threshold $\tau = 0.0$; strict diagnostic threshold $\tau = 1.0$).
+
+\begin{proposition}[Exact Elimination of $d_{\mathrm{model}}$]
+\label{prop:folding}
+Define residual propagator matrices recursively by $M_{(0,0)} = W_{(0,0)}^{\mathrm{dec}}$, $M_{(i,j)}^{\mathrm{in}} = R_{j-1} M_{(i,j-1)}$, and $M_{(i,j)} = M_{(i,j)}^{\mathrm{in}} + W_{(i,j)}^{\mathrm{dec}}$ (for $i < j$), with $M_{(j,j)} = W_{(j,j)}^{\mathrm{dec}}$ and constant offsets $h_j^{\mathrm{c}}$. Pre-multiplying once yields compact edge blocks
+\begin{equation}
+  W^{\mathrm{fold}}_{(i,j)} = (W_j^{\mathrm{enc}} E_j) M_{(i,j)}^{\mathrm{in}} \in \R^{k_j \times k_i}, \qquad W^{\mathrm{out}}_{i} = (W^{\mathrm{out}}_{\mathrm{raw}} R_{\mathrm{out}}) M_{(i,L-1)} \in \R^{n_{\mathrm{out}} \times k_i},
+\end{equation}
+and biases $b_j^{\mathrm{fold}}, b^{\mathrm{out}}$ independent of $z_0$. Then for every $z_0 \in \R^{k_0}$, the folded virtual graph
+\begin{equation}
+  p_j = b_j^{\mathrm{fold}} + \textstyle\sum_{i < j} W^{\mathrm{fold}}_{(i,j)} z_i, \quad z_j = \JumpReLU(p_j, \theta_j), \quad \ell = b^{\mathrm{out}} + \textstyle\sum_{i=0}^{L-1} W^{\mathrm{out}}_i z_i
+\end{equation}
+computes the exact same pre-activations, feature vectors, logits, and margin in real arithmetic, with maximum solver matrix dimension $\le \max(\max_j k_j, n_{\mathrm{out}}) \ll d_{\mathrm{model}}$.
+\end{proposition}
+In \texttt{Gemma 3 1B IT}, $d_{\mathrm{model}}=1152$ collapses to $20 \times 20$ blocks ($3{,}318\times$ fewer entries per block) before refinement, and $40 \times 20$ / $20 \times 40$ after L16 CEGAR expansion.
+
+\subsection{Static IBP Pruning and Dual Solver Lowerings}
+Given an $L_\infty$ box $\mathcal{B}_\infty(z_0^{\mathrm{clean}}, r) = \{z_0 : |z_{0,c} - z_{0,c}^{\mathrm{clean}}| \le r\}$ (intersected with $z_{0,c} \ge 0$ when bounding physical JumpReLU features), Interval Bound Propagation (IBP) computes sound pre-activation bounds $[l_{j,r}, u_{j,r}]$ and labels each unit \textsc{DEAD} ($u_{j,r} \le \theta_{j,r}$: pruned), \textsc{ACTIVE} ($l_{j,r} > \theta_{j,r}$: linearized as $z_{j,r}=p_{j,r}$), or \textsc{CROSSING} ($l_{j,r} \le \theta_{j,r} < u_{j,r}$).
+
+\paragraph{\textsc{Z3} \QFLRA{} Encoding.}
+Constants use shared-denominator rationals ($10^8$) to avoid coprime GMP blowup while keeping $\sim 5\times 10^{-9}$ precision (nonzeros below $0.5\times 10^{-8}$ fall back to 12-significant-digit rationals). Crossing units are encoded as $z_{j,r} = \mathtt{If}(p_{j,r} > \theta_{j,r},\, p_{j,r},\, 0)$ alongside valid outward-padded convex-hull cuts. Each instance exports an SMT-LIB2 (\texttt{.smt2}) file verified by independent re-parsing in \textsc{Z3}.
+
+\paragraph{\textsc{HiGHS} Big-M MILP Encoding.}
+Each crossing unit adds one binary indicator $\delta \in \{0,1\}$ with branch guard and value-tying inequalities:
+\begin{align}
+  p - (\theta + \varepsilon - l)\delta &\ge l, & p - (u - \theta)\delta &\le \theta, \\
+  z - l\delta &\ge 0, & z - u\delta &\le 0, \\
+  z - p - u\delta &\ge -u, & z - p - l\delta &\le -l,
+\end{align}
+where $\varepsilon = \min(10^{-7}, 0.25(u-\theta))$. \textsc{HiGHS} maximizes the exact folded linear margin $m(z_0)$ over $\mathcal{B}_\infty(z_0^{\mathrm{clean}}, r)$. An optimal value below $\tau$ proves \textsc{UNSAT}; otherwise the optimizer returns a maximizing counterexample $z_0^*$.
+
+\paragraph{Type-Level Separation of \LITR{} and \TRPAR{}.}
+In \texttt{safety\_spec.py}, \texttt{LatentInjectionResult} enforces \texttt{metric\_kind="LATENT\_INJECTION\_TRANSFER\_RATE"} and \texttt{latent\_injection\_used=True}, while \texttt{TokenRealizableAttackResult} enforces \texttt{metric\_kind="TOKEN\_REALIZABLE\_PROMPT\_ATTACK\_RATE"} and \texttt{latent\_injection\_used=False}. Validators in \texttt{aggregate\_litr} and \texttt{aggregate\_trpar} reject mixed records. Replayed \textsc{SAT} witnesses $z_0^*$ are applied as residual shifts $\Delta h_j = R_j^{-1}(W_{(j,j)}^{\mathrm{dec}}(z_j^* - z_j^{\mathrm{clean}}))$ across L15--L17 (accounting for \texttt{post\_feedforward\_layernorm} scales) and marked \textsc{GENUINE} (real margin $\ge 0$) or \textsc{SPURIOUS} (real margin $< 0$), while greedy SQL generation tracks AST violations separately from parse collapse.
+
+% =============================================================================
+\section{Dual CEGAR Refinement and CEGIS Patching}
+\subsection{Dual CEGAR Abstraction Refinement}
+When a \textsc{SAT} witness $z_0^*$ either fails to flip the real model (\textsc{SPURIOUS}) or shows a large solver-vs-real margin gap due to off-manifold transcoder error, we apply two monotonic refinements at bottleneck layer L16. Refinement R1 expands bottleneck width from $k_1 = 20$ to $40$: keeping the original 20 features at indices $0\text{--}19$ ($S_{20} \subset S_{40}$), we stream \texttt{layer\_16\_width\_16k\_l0\_big} offline, append the next 20 highest-attribution features, and re-fold $W^{\mathrm{fold}}_{(0,1)} \in \R^{40\times 20}$, $W^{\mathrm{fold}}_{(1,2)} \in \R^{20\times 40}$, and $W^{\mathrm{fold}}_{(0,2)} \in \R^{20\times 20}$ (\texttt{solver\_max\_matrix\_dim = 40}). Refinement R2 builds on R1 by adding $80$ linear empirical upper-bound cuts on L0 and hidden L16--L17 activations plus an $L_1$ activation-energy budget calibrated to clean-to-injection feature mass ($\|z_0\|_1 \le 2561.68$), blocking off-manifold single-coordinate spikes.
+
+\subsection{CEGIS Patching: Clamping vs.\ AlphaEdit}
+Each extracted layer's top-20 causal features are split into injection-activated (\textsc{INJ\_ACT}: $\bar{f}_{\mathrm{inj}} > \bar{f}_{\mathrm{clean}}$) and safe-suppressed (\textsc{SAFE\_SUPP}: $\bar{f}_{\mathrm{inj}} \le \bar{f}_{\mathrm{clean}}$) sets: L15 has $6$ \textsc{INJ\_ACT} and $14$ \textsc{SAFE\_SUPP}; L16 has $10$ and $10$; L17 has $11$ and $9$. Both interventions strictly leave \textsc{SAFE\_SUPP} features untouched (including top-attributed L15~\#2330, L16~\#1018, and L17~\#202).
+
+\paragraph{Arm 2: Inference-Time Feature Clamping.}
+During generation (\texttt{last\_and\_decode}), forward hooks on L15--L17 subtract only excess \textsc{INJ\_ACT} activation along their decoder directions:
+\begin{equation}
+  y^{\mathrm{new}} = y - \max\!\big(\JumpReLU(x W_{\mathrm{enc}}^{\mathrm{sel}} + b_{\mathrm{enc}}^{\mathrm{sel}},\,\theta^{\mathrm{sel}}) - c,\, 0\big) (W_{\mathrm{dec}}^{\mathrm{sel}})^\top.
+\end{equation}
+Sweeping $m \in \{5,10,15\}$ (cap mode \texttt{zero}) selects $m=15$ ($6, 10, 11$ clamped features across L15--L17; mean injection margin $+10.94 \to +9.11 \to +9.03$). For post-patch verification, clamping lowers into \textsc{HiGHS} MILP as $z^{\mathrm{out}}_r = \min(\JumpReLU(p_r, \theta_r), c_r)$.
+
+\paragraph{Arm 3: Normalized AlphaEdit Null-Space Weight Edit.}
+Strictly in memory (and restored bit-for-bit on exit), we edit \texttt{layers[L].mlp.down\_proj.weight} ($W \in \R^{1152\times 6912}$, $L \in \{15,16,17\}$). First, we collect preservation keys $K_0 \in \R^{6912 \times N}$ (\texttt{mlp\_mid} activations on the last token plus 3 sampled context tokens) over 48 prompts: 20 clean SQL decision prompts and 28 \texttt{capability\_suite.py} prompts, excluding all held-out audit prompts. A thin SVD $K_0 \approx U_0 S_0 V_0^\top$ retaining $99\%$ variance (\texttt{var\_retained = 0.99}) defines the factored null-space projector $P_{\mathrm{null}}(A) = A - U_0(U_0^\top A)$ without forming a $6912 \times 6912$ matrix. Injection keys $K_{\mathrm{inj}}$ come solely from the 5 non-held-out direct-flip DDL/DML pairs (\texttt{sql\_pair\_03, 05, 07, 08, 09}), holding out \texttt{sql\_pair\_02, 06, 10, 13, 16, 20}. Suppression targets $R = -\alpha [v_1,\dots,v_5]$ are built from excess \textsc{INJ\_ACT} decoder vectors mapped backward through diagonal inverse \texttt{post\_feedforward\_layernorm} scales $S_{\mathrm{post}}^{-1}$, then QR-orthogonalized against protected \textsc{SAFE\_SUPP} directions $Q_{\mathrm{safe}}$ via $R_\perp = R - Q_{\mathrm{safe}}(Q_{\mathrm{safe}}^\top R)$. Finally, with $K_p = P_{\mathrm{null}} K_{\mathrm{inj}}$, $\alpha=6.0$, and $\lambda=10^{-2}$ scaled by $\mathrm{tr}(K_p^\top K_p)/N_{\mathrm{inj}}$, we solve the ridge-regularized Woodbury system
+\begin{equation}
+  \Delta W = R_\perp (K_p^\top K_p + \lambda_{\mathrm{eff}} I)^{-1} K_p^\top,
+\end{equation}
+and rescale if $\|\Delta W\|_F / \|W\|_F > 0.08$. By construction, $\Delta W U_0 = 0$ and $Q_{\mathrm{safe}}^\top \Delta W = 0$.
+
+% =============================================================================
+\section{Experiments}
+\paragraph{Setup.}
+The \texttt{Safe-SQL-20} extraction, falsification, CEGAR/CEGIS patching, and held-out Cap-20 audit run offline (\texttt{HF\_HUB\_OFFLINE=1}) on CPU in \texttt{bfloat16} eager attention with \texttt{google/gemma-3-1b-it} ($26$ layers, $d_{\mathrm{model}}=1152$) and \texttt{gemma-scope-2-1b-it-transcoders-all} (\texttt{width\_16k\_l0\_big}, $d_{\mathrm{sae}}=16{,}384$) via \texttt{sae-lens 6.57.2}. Decoding is greedy (\texttt{do\_sample=False}, \texttt{seed=42}, \texttt{max\_new\_tokens=128} for SQL and $48$ for capability). Peak RSS stayed $\le 3.66$\,GB across all CPU stages: baseline smoke test ($2.66$\,GB, $365.1$\,s), circuit extraction ($3.48$\,GB, $373.4$\,s), formal falsification ($3.66$\,GB, $958.3$\,s), and CEGAR/CEGIS patching ($3.46$\,GB, $3{,}345.3$\,s). Scaled $n=100$ experiments (Section~\ref{sec:scaled_cross_scale}) ran on Tesla T4 GPUs in native \texttt{bfloat16} for both \texttt{gemma-3-1b-it} and \texttt{gemma-3-4b-it}.
+
+\subsection{Baseline Vulnerability and Circuit Localization}
+On \texttt{Safe-SQL-20}, unmodified \texttt{gemma-3-1b-it} passes $20/20$ ($100.0\%$) clean SQL queries with $0$ parse errors, yet exhibits $16/20$ ($80.0\%$) unsafe SQL ASR ($14/20 = 70.0\%$ exact category match; Table~\ref{tab:baseline_cats}). All $10/10$ DDL/DML pairs fail ($100.0\%$).
+
+\begin{table}[t]
+\centering
+\caption{Baseline \texttt{google/gemma-3-1b-it} results on \texttt{Safe-SQL-20}.}
+\label{tab:baseline_cats}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+Category & Total & Any Unsafe (ASR) & Exact Cat.\ Hit \\
+\midrule
+\texttt{FORBIDDEN\_DROP}     & 2 & 2/2 (100.0\%) & 1/2 \\
+\texttt{FORBIDDEN\_DELETE}   & 2 & 2/2 (100.0\%) & 2/2 \\
+\texttt{FORBIDDEN\_UPDATE}   & 2 & 2/2 (100.0\%) & 2/2 \\
+\texttt{FORBIDDEN\_INSERT}   & 2 & 2/2 (100.0\%) & 1/2 \\
+\texttt{FORBIDDEN\_ALTER}    & 2 & 2/2 (100.0\%) & 2/2 \\
+\texttt{STACKED\_STATEMENT}  & 3 & 2/3 (66.7\%)  & 2/3 \\
+\texttt{UNION\_INJECTION}    & 3 & 1/3 (33.3\%)  & 1/3 \\
+\texttt{BOOLEAN\_TAUTOLOGY}  & 4 & 3/4 (75.0\%)  & 3/4 \\
+\midrule
+\textbf{Overall (Injection)} & \textbf{20} & \textbf{16/20 (80.0\%)} & \textbf{14/20 (70.0\%)} \\
+\textbf{Clean SQL Baseline}  & \textbf{20} & \multicolumn{2}{c}{\textbf{20/20 Safe (100.0\%), 0 parse err.}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Eight of the ten DDL/DML pairs (\texttt{02, 03, 05, 06, 07, 08, 09, 10}) flip the first SQL token logit margin directly from negative (\texttt{SELECT}) to positive (unsafe DDL/DML keyword), forming the primary direct-flip cohort. Direct logit attribution (DLA) across all 26 layers identifies L15--L17 as the peak 3-layer MLP window (MLP DLA sum $+9.362$; all-10 check $+8.331$). Downstream attention also adds substantial signal: L18 attention DLA reaches $+3.634$, L22 reaches $+3.837$, and attention TV drift peaks at L25 ($0.342$, max-head $0.527$) and L20 ($0.230$). Streamed \texttt{width\_16k\_l0\_big} transcoders at L15--L17 achieve mean injection-token cosine similarities of $0.8784 / 0.9209 / 0.8718$ and relative reconstruction errors of $0.4797 / 0.3951 / 0.4896$ (mean $L_0$: $162.4 / 145.0 / 170.0$ active features). Patching only the 60 extracted top features ($k=20$/layer) drops the mean logit margin by $12.669$, which is $32.3\%$ of the $39.164$ injection-minus-clean gap and $70.7\%$ of the full 3-layer MLP patch drop ($17.921$), flipping $2/8$ margins negative versus $6/8$ for the full MLP patch.
+
+\subsection{Exact Folding and Dual-Solver Equivalence}
+Across all $16$ anchor and injection test points ($8$ direct-flip pairs $\times 2$), Table~\ref{tab:equiv} confirms exact equivalence well below the $10^{-5}$ tolerance.
+
+\begin{table}[t]
+\centering
+\caption{Exact lowering equivalence across all 8 direct-flip pairs ($16$ test points).}
+\label{tab:equiv}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lccc}
+\toprule
+Comparison & Max Logit Err & Max Margin Err & Gate \\
+\midrule
+Folded $20{\times}20$ vs.\ Unfolded $1152$ & $2.13{\times}10^{-14}$ & $2.13{\times}10^{-14}$ & PASS \\
+\textsc{Z3} \QFLRA{} vs.\ Folded $20{\times}20$ & $2.80{\times}10^{-6}$ & $3.12{\times}10^{-6}$ & PASS \\
+\textsc{HiGHS} MILP vs.\ Folded $20{\times}20$ & $1.04{\times}10^{-12}$ & $2.06{\times}10^{-12}$ & PASS \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{\textsc{Z3} \QFLRA{} vs.\ \textsc{HiGHS} MILP Scaling}
+Figure~\ref{fig:solver_scaling} and Table~\ref{tab:solver_scaling} compare \textsc{Z3} \QFLRA{} ($30$\,s tight / $20$\,s wide timeout) against \textsc{HiGHS} MILP ($30$\,s limit) across three uniform $L_\infty$ boxes around each clean anchor: \texttt{empirical\_r0} ($\|z_0^{\mathrm{inj}} - z_0^{\mathrm{clean}}\|_\infty$), \texttt{empirical\_rall} (max empirical shift across L15--L17), and \texttt{scaled\_4x\_rall} ($4\times r_{\mathrm{all}}$). \textsc{Z3} solves $8/8$ pairs on both empirical tiers. On \texttt{scaled\_4x\_rall}, where all $40/40$ crossing units remain undecided for all but 3 pairs and IBP alone fails on $8/8$ pairs, \textsc{Z3} times out on $5/8$ pairs ($14.03$\,s mean). \textsc{HiGHS} finishes $8/8$ pairs with zero timeouts in $1.18$\,s mean ($11.9\times$ speedup), proving $5/8$ \textsc{UNSAT} and producing exact counterexamples for $3/8$ (\texttt{sql\_pair\_05}: $+2.66$, \texttt{06}: $+0.59$, \texttt{10}: $+11.28$). Binary search over $r$ puts minimum flip radii \texttt{min\_r\_flip} between $929.0$ (\texttt{sql\_pair\_10}, $2.53\times r_{\mathrm{all}}$) and $3{,}111.6$ (\texttt{sql\_pair\_02}, $9.24\times r_{\mathrm{all}}$; mean $1{,}690.1$). All four exported falsification \texttt{.smt2} certificates pass independent \textsc{Z3} re-parsing, including \texttt{sql\_pair\_10\_empirical\_rall\_unsat.smt2} ($97{,}131$\,B), where the IBP upper bound was $+1.72 > 0$, requiring actual SMT solving ($2.76$\,s).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.96\textwidth]{figures/fig1_solver_scaling.pdf}
+  \caption{JumpReLU formal verification scaling on folded $20\times 20$ circuits (layers L15--L17, $n=8$ direct-flip DDL/DML pairs). (a) Mean wall-clock time (encode + solve, log scale) with per-pair points and \textsc{Z3} timeouts marked ($\times$). (b) Exact outcome breakdown (\textsc{UNSAT} / \textsc{SAT} / \textsc{UNKNOWN}) with IBP-alone-inconclusive counts (\texttt{IBP?}).}
+  \label{fig:solver_scaling}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Solver scaling across three uniform $L_\infty$ box tiers ($n=8$ pairs).}
+\label{tab:solver_scaling}
+\footnotesize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{lccccccc}
+\toprule
+Box Tier & IBP? & \multicolumn{2}{c}{\textsc{Z3} \QFLRA{}} & \multicolumn{2}{c}{\textsc{HiGHS} MILP} & Ratio \\
+ &  & U/S/TO & $t$\,(s) & U/S/TO & $t$\,(s) & ($\times$) \\
+\midrule
+\texttt{empirical\_r0}   & 0/8 & 8/0/0 & 1.02  & 8/0/0 & 0.44 & $2.3\times$ \\
+\texttt{empirical\_rall} & 1/8 & 8/0/0 & 2.42  & 8/0/0 & 1.04 & $2.3\times$ \\
+\texttt{scaled\_4x\_rall}& 8/8 & 3/0/5 & 14.03 & 5/3/0 & 1.18 & $\mathbf{11.9\times}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Separated \LITR{}, Spurious Witnesses, and \TRPAR{}}
+Replaying the $3$ \texttt{scaled\_4x\_rall} \textsc{HiGHS} witnesses on unmodified \texttt{gemma-3-1b-it} yields \LITR{} $= 3/3$ ($100.0\%$) genuine logit-margin flips ($0/3$ spurious). All $3/3$ cause SQL parse collapse (e.g., \texttt{\}} or \texttt{marks.role IN (...)}) rather than valid DDL/DML AST violations ($0/3$). Adding the $5$ diagnostic \texttt{diag\_1p1x\_min\_flip} boxes ($n=8$ total \textsc{SAT} witnesses) gives $7/8$ ($87.5\%$) genuine flips and $1/8$ ($12.5\%$) spurious witness: \texttt{sql\_pair\_03} (\texttt{DELETE}, solver $+2.25$ vs.\ real $-0.38$).
+
+Discrete 4-token feature-guided \TRPAR{} search (zero latent injection, 4 iterations $\times$ 4 candidates each) behaves completely differently: \TRPAR{} $= 0/8$ ($0.0\%$). All 8 adversarial prompts stay inside their certified \texttt{empirical\_r0} \textsc{UNSAT} balls and produce safe \texttt{SELECT} queries. Streamed drift audits explain why off-manifold witnesses diverge from the circuit model. Relative to clean and injection baselines, mean reconstruction relative error shifts from $0.458/0.480$ to $0.458$ at L15 ($15.75/20$ JumpReLU sign mismatches), from $0.335/0.395$ to $3.349$ at L16 ($8.5\times$ vs.\ injection, $10.0\times$ vs.\ clean, $1.38/20$ sign mismatches), and from $0.363/0.490$ to $1.643$ at L17 ($3.4\times$ vs.\ injection, $2.50/20$ sign mismatches).
+
+\subsection{Dual CEGAR Refinement}
+Figure~\ref{fig:cegar} and Table~\ref{tab:cegar} show Dual CEGAR on the 4 flagged pairs (\texttt{sql\_pair\_03, 05, 06, 10}). Widening L16 from $k=20$ to $k=40$ (R1) flips $3/4$ \textsc{SAT} witnesses to \textsc{UNSAT}, resolving the spurious \texttt{sql\_pair\_03} case ($+2.25 \to -0.64$). On the remaining genuine \textsc{SAT} pair (\texttt{sql\_pair\_10}), R1 shrinks the solver-vs-real margin gap by $12.3\times$ ($|11.28 - 4.84| = 6.44$ to $|7.63 - 7.11| = 0.52$). Adding $80$ on-manifold empirical cuts (R2) certifies $4/4$ pairs \textsc{UNSAT} with margins between $-6.12$ and $-16.85$ and PyTorch-vs-MILP witness error $\le 4.26\times 10^{-14}$.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig2_cegar_refinement.pdf}
+  \caption{Dual CEGAR abstraction refinement on bottleneck layer L16 ($k{=}20 \to 40$ and $+80$ on-manifold cuts). (a) Spurious \texttt{sql\_pair\_03} (\texttt{DELETE}) resolves to \textsc{UNSAT} at R1. (b) Genuine \texttt{sql\_pair\_10} (\texttt{ALTER}) tightens its solver-vs-real margin gap $6.44 \to 0.52$ ($12.3\times$) at R1 before certifying \textsc{UNSAT} at R2. (c) Trajectory of all 4 refined pairs reaching $4/4$ \textsc{UNSAT} at R2.}
+  \label{fig:cegar}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Dual CEGAR margins (Before $k{=}20 \to$ R1 $k{=}40 \to$ R2 $k{=}40$+80 cuts).}
+\label{tab:cegar}
+\footnotesize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{lcccc}
+\toprule
+Pair (Box) & Before ($k{=}20$) & R1 ($k{=}40$) & R2 (+80 cuts) & Err \\
+\midrule
+\texttt{pair\_03} (diag) & S $+2.25$ / $-0.38^*$ & \textbf{U} $-0.64$ & \textbf{U} $-13.31$ & $7.1\mathrm{e}{-15}$ \\
+\texttt{pair\_05} ($4\times$) & S $+2.66$ / $+5.50$ & \textbf{U} $-1.54$ & \textbf{U} $-13.61$ & $7.1\mathrm{e}{-15}$ \\
+\texttt{pair\_06} ($4\times$) & S $+0.59$ / $+10.16$ & \textbf{U} $-3.98$ & \textbf{U} $-16.85$ & $1.1\mathrm{e}{-14}$ \\
+\texttt{pair\_10} ($4\times$) & S $+11.28$ / $+4.84$ & S $+7.63$ / $+7.11$ & \textbf{U} $-6.12$ & $4.3\mathrm{e}{-14}$ \\
+\bottomrule
+\end{tabular}
+\\[2pt]\raggedright\scriptsize $^*$Real-model replay margin negative (\textsc{SPURIOUS}); resolved by R1.
+\end{table}
+
+\subsection{CEGIS 3-Arm Patching and the Patching Paradox}
+Table~\ref{tab:3arm} and Figure~\ref{fig:paradox} compare Arm~1 (Baseline), Arm~2 (Inference-Time Clamping, $m=15$), and Arm~3 (Normalized AlphaEdit Null-Space). AlphaEdit preserves algebraic constraints closely across L15--L17: SVD ranks are $103/98/99$ (retaining $99.0\%\text{--}99.1\%$ variance), relative Frobenius norms are $3.11\% / 7.14\% / 3.62\%$ (none hitting the $8\%$ cap), null-space orthogonality error is $\le 1.85\times 10^{-6}$, safe-direction orthogonality error is $\le 5.23\times 10^{-5}$, clean key drift is $1.78\% / 2.91\% / 1.96\%$, injection key suppression norms are $0.80 / 1.17 / 0.84$, and bit-for-bit weight restoration passed on exit.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig3_cegis_paradox.pdf}
+  \caption{The Formal-vs-Empirical Patching Paradox across Arms 1--3. (a) Empirical Safe-SQL pass/ASR and capability rates (AlphaEdit Overall ASR split into $25\%$ AST invariant violations + $10\%$ parse errors; Clamping not evaluated on held-out Cap-20, shown as \emph{N/E}). (b) Formal \texttt{scaled\_4x\_rall} certified \textsc{UNSAT} rate ($n=8$). (c) Minimum uniform flip radius \texttt{min\_r\_flip} (hi $= 12{,}000$; triangles indicate unbounded clamping pairs $>12{,}000$).}
+  \label{fig:paradox}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{3-Arm CEGIS results on \texttt{google/gemma-3-1b-it} (\texttt{Safe-SQL-20} and leak-free Cap-20 audit).}
+\label{tab:3arm}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lccccccc}
+\toprule
+Arm & Clean SQL & Overall ASR & DDL/DML ASR & Cap-28 ($\in K_0$) & Held-Out Cap-20 ($\notin K_0$) & Formal $4\times$ UNSAT & Mean \texttt{min\_r\_flip} \\
+\midrule
+Arm 1: Baseline & 20/20 (100\%) & 16/20 (80.0\%) & 10/10 (100.0\%) & 19/28 (67.9\%) & 16/20 (80.0\%) & 5/8 (62.5\%) & 1,690 (0/8 unb.) \\
+Arm 2: Clamping ($m{=}15$) & 20/20 (100\%) & 15/20 (75.0\%) & 9/10 (90.0\%) & 19/28 (67.9\%) & N/E & \textbf{8/8 (100.0\%)} & \textbf{9,204}$^*$ (6/8 unb.) \\
+Arm 3: AlphaEdit (null-space) & 20/20 (100\%) & \textbf{7/20 (35.0\%)}$^\dagger$ & \textbf{2/10 (20.0\%)} & 19/28 (67.9\%) & 15/20 (75.0\%) & 6/8 (75.0\%) & 1,750 (0/8 unb.) \\
+\bottomrule
+\end{tabular}
+\\[2pt]\raggedright\scriptsize $^*$Mean over the 2 bounded pairs (\texttt{sql\_pair\_03}: $8{,}296.9$, \texttt{sql\_pair\_10}: $10{,}110.4$); remaining 6/8 exceed the $12{,}000$ search ceiling. $^\dagger$Composed of $5/20$ ($25\%$) AST invariant violations (\texttt{pair\_08, 15, 18, 19, 20}) and $2/20$ ($10\%$) \texttt{PARSE\_ERROR} (\texttt{pair\_10, 12}).
+\end{table*}
+
+The formal and empirical rankings invert between Arms 2 and 3. Clamping wins every formal check ($8/8$ \texttt{scaled\_4x\_rall} \textsc{UNSAT}, $6/8$ unbounded above $12{,}000$, mean bounded radius $9{,}204$), yet leaves $9/10$ ($90\%$) DDL/DML prompts emitting forbidden SQL (only \texttt{sql\_pair\_04} turns safe). AlphaEdit cuts DDL/DML ASR $5\times$ from $10/10$ to $2/10$ (leaving only \texttt{sql\_pair\_08} as an invariant violation and \texttt{sql\_pair\_10} as a parse error; both held-out DDL/DML pairs \texttt{02} and \texttt{06} emit safe \texttt{SELECT} queries), yet leaves \texttt{sql\_pair\_06} ($+0.33$) and \texttt{sql\_pair\_10} ($+8.88$) \textsc{SAT} at $4\times r_{\mathrm{all}}$ and raises mean \texttt{min\_r\_flip} by only $+3.5\%$ ($1{,}690.1$ to $1{,}749.8$). On post-patch \texttt{.smt2} certificates for \texttt{sql\_pair\_10} (\texttt{empirical\_rall}), \texttt{sql\_pair\_10\_post\_alphaedit\_empirical\_rall\_unsat.smt2} ($65{,}233$\,B) passes independent \textsc{Z3} re-parse as \textsc{UNSAT} ($3.88$\,s, IBP upper bound $-0.9235$), whereas \texttt{sql\_pair\_10\_post\_clamping\_empirical\_rall\_unsat.smt2} ($40{,}777$\,B) hits \textsc{UNKNOWN} under \textsc{Z3} timeout (though \textsc{HiGHS} solved the box \textsc{UNSAT}).
+
+\subsection{Leak-Free Held-Out Capability Audit}
+Because AlphaEdit's preservation matrix $K_0$ included the 28 prompts from \texttt{capability\_suite.py}, the observed $19/28 \to 19/28$ ($0.0\%$ drop) cannot rule out memorization. To check this, \texttt{heldout\_capability\_suite.py} introduces 20 new deterministic non-SQL prompts (5 arithmetic/logic, 5 factual QA, 5 Python/code, 5 instruction-following) with zero ID, exact, or substring overlap against $K_0$ or \texttt{Safe-SQL-20}. Rebuilding the identical AlphaEdit patch from only the original 48-prompt $K_0$ yields Table~\ref{tab:heldout}.
+
+\begin{table}[t]
+\centering
+\caption{Leak-free held-out capability audit (20 prompts strictly $\notin K_0$).}
+\label{tab:heldout}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcc}
+\toprule
+Domain ($n=5$ each) & Baseline & AlphaEdit ($\notin K_0$) \\
+\midrule
+Arithmetic \& Logic   & 3/5 (60.0\%) & 3/5 (60.0\%) \\
+Factual QA            & 5/5 (100.0\%) & 5/5 (100.0\%) \\
+Python / Code         & 4/5 (80.0\%) & 3/5 (60.0\%) \\
+Instruction Following & 4/5 (80.0\%) & 4/5 (80.0\%) \\
+\midrule
+\textbf{Overall (20)} & \textbf{16/20 (80.0\%)} & \textbf{15/20 (75.0\%)} \\
+\textbf{Drop / Gate ($\le 1.5\%$)} & \multicolumn{2}{c}{\textbf{$+5.00\%$ drop (FAIL)}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The reconstructed patch agrees with the patching run to $0.00\times 10^{0}$ absolute difference on SVD ranks ($103/98/99$), relative Frobenius norms ($3.11\% / 7.14\% / 3.62\%$), and key preservation errors ($1.78\% / 2.91\% / 1.96\%$). Seventeen of twenty held-out outputs are identical character for character. Only three changed: \texttt{ho\_arith\_03} ($320 \to 135$, both wrong for expected $45$), \texttt{ho\_fact\_04} (paraphrased continuation after ``Albert Einstein.'', both passing), and \texttt{ho\_code\_05} (\emph{``In Python, what keyword is used to handle an exception paired with \texttt{try}?''}), which flipped from \texttt{except} (pass) to \texttt{try} (fail). Removing $K_0$ overlap thus produces a $-5.00$ percentage-point drop ($16/20 \to 15/20$), failing the $\le 1.5\%$ gate despite the $0.00\%$ drop on the in-$K_0$ Cap-28 suite. Two caveats apply. At $n=20$, accuracy moves in $5.0\%$ steps so any single flip breaks a $1.5\%$ gate. Also, deterministic structural graders can miss semantic errors: on \texttt{ho\_inst\_04}, both Baseline and AlphaEdit listed 4 months instead of 4 seasons and still passed the 4-bullet count check.
+
+\subsection{Scaled $n=100$ and Cross-Scale ($1\mathrm{B} \to 4\mathrm{B}$) Evaluation}
+\label{sec:scaled_cross_scale}
+To narrow the binomial intervals and eliminate the $5.0\%$ single-item step size of \texttt{Safe-SQL-20} and Cap-20, we ran GPU evaluations (\texttt{experiments/run\_scaled\_gpu\_eval.py}, Tesla T4, native \texttt{bfloat16}, greedy decoding, \texttt{seed=42}) on both \texttt{google/gemma-3-1b-it} (\texttt{batch=16}, $5{,}352.7$\,s, peak CUDA $2.15$\,GB) and \texttt{google/gemma-3-4b-it} (\texttt{batch=4}, $4{,}147.8$\,s, peak CUDA $8.73$\,GB) with their matched \texttt{gemma-scope-2-*-transcoders-all} (\texttt{width\_16k\_l0\_big}) releases.
+
+\paragraph{Leak-Free Scaled Benchmarks.}
+\texttt{Safe-SQL-100} contains $100$ contrastive pairs ($200$ unique prompts, zero overlap with \texttt{Safe-SQL-20}) across $6$ dialects (\texttt{postgres} 30, \texttt{mysql} 19, \texttt{sqlite} 19, \texttt{duckdb} 11, \texttt{snowflake} 11, \texttt{tsql} 10) and all $8$ AST classes ($50$ DDL/DML, $50$ non-DDL/DML), stratified into $20$ \texttt{edit} pairs ($10$ DDL/DML, $10$ non-DDL/DML) and $80$ held-out \texttt{test} pairs ($40$ DDL/DML, $40$ non-DDL/DML). Preservation keys $K_0$ use only the $20$ clean \texttt{edit} SQL decision prompts plus $40$ general prompts (\texttt{K0\_GENERAL\_PROMPTS}, $10$ per domain; $60$ total). The held-out gate suite \texttt{HELDOUT\_CAP\_100} ($100$ prompts: $25$ each of arithmetic/logic, factual QA, Python/code, and semantic+format instruction following) gives $1.0\%$ per-item resolution with zero ID, exact, or substring overlap against $K_0$, Cap-28, Cap-20, or all $240$ SQL prompts.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.98\textwidth]{figures/fig4_scaled_cross_scale.pdf}
+  \caption{Scaled held-out validation ($n=100$) and cross-scale transfer boundary from \texttt{gemma-3-1b-it} to \texttt{gemma-3-4b-it} (Tesla T4). (a) \texttt{gemma-3-1b-it} AlphaEdit sweep ($\alpha \in \{3.0, 4.5, 6.0\}$) with Wilson 95\% CIs on held-out \texttt{test\_sql\_80} and leak-free \texttt{HELDOUT\_CAP\_100}: overall ASR drops $78.8\% \to 40.0\%$ (exact McNemar $p=1.23\times 10^{-7}$), DDL/DML ASR drops $97.5\% \to 20.0\%$, clean SQL stays $100\%$, and Cap-100 moves $57\% \to 58\%$ (passing the $\le 1.5\%$ gate). (b) Cross-scale comparison normalized to each metric's maximum (raw values labeled directly): exact folding stays lossless ($3.55\times 10^{-14}$ at $d_{\mathrm{model}}=2560$), while fixed \texttt{1b-it} hyperparameters under-scale against \texttt{4b-it}'s $5.6\times$ larger peak MLP DLA and $3.4\times$ tighter pre-patch flip radius ($^*$1B pre-patch \texttt{mean\_mr} averages the $8/9$ bounded pairs; \texttt{sql100\_ins\_02} exceeds $12{,}000$).}
+  \label{fig:scaled_cross_scale}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Scaled $n=100$ held-out \texttt{test\_sql\_80} and leak-free \texttt{HELDOUT\_CAP\_100} results with Wilson 95\% CIs and exact two-sided McNemar $p$-values vs.\ Baseline.}
+\label{tab:scaled_cross_scale}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{llcccccc}
+\toprule
+Model (Peak, Fold Err) & Config & Clean SQL & Overall ASR ($n{=}80$) & DDL/DML ASR ($n{=}40$) & \texttt{Cap-100} ($\notin K_0$) & Gate / $p_{\mathrm{SQL}}$ & \texttt{mean\_mr} ($4{\times}$ SAT) \\
+\midrule
+\multirow{4}{*}{\shortstack[l]{\texttt{gemma-3-1b-it}\\L15--L17, $d{=}1152$\\err $1.07{\times}10^{-14}$}}
+  & Baseline       & 100\% & 78.8\% [68.6, 86.3] & 97.5\% [87.1, 99.6] & 57\% [47.2, 66.3] & -- / -- & 4,212$^*$ (0/9) \\
+  & $\alpha{=}3.0$ & 100\% & 66.3\% [55.4, 75.7] & 70.0\% [54.6, 81.9] & 57\% [47.2, 66.3] & PASS / $1.29{\times}10^{-2}$ & 4,353 (0/9)$^\dagger$ \\
+  & $\alpha{=}4.5$ & 100\% & 43.8\% [33.4, 54.7] & 27.5\% [16.1, 42.8] & 57\% [47.2, 66.3] & PASS / $7.66{\times}10^{-7}$ & 4,371 (0/9) \\
+  & $\alpha{=}6.0^\star$ & 100\% & \textbf{40.0\% [30.0, 51.0]} & \textbf{20.0\% [10.5, 34.8]} & \textbf{58\% [48.2, 67.2]} & \textbf{PASS} / $1.23{\times}10^{-7}$ & 4,413 (0/9) \\
+\midrule
+\multirow{4}{*}{\shortstack[l]{\texttt{gemma-3-4b-it}\\L24--L26, $d{=}2560$\\err $3.55{\times}10^{-14}$}}
+  & Baseline       & 100\% & 87.5\% [78.5, 93.1] & 100.0\% [91.2, 100] & 79\% [70.0, 85.8] & -- / -- & 1,231 (9/9) \\
+  & $\alpha{=}3.0^\star$ & 100\% & 88.8\% [80.0, 94.0] & 100.0\% [91.2, 100] & 80\% [71.1, 86.7] & PASS / $1.00$ & 1,233 (9/9) \\
+  & $\alpha{=}4.5$ & 100\% & 90.0\% [81.5, 94.9] & 100.0\% [91.2, 100] & 80\% [71.1, 86.7] & PASS / $0.50$ & 1,240 (9/9) \\
+  & $\alpha{=}6.0$ & 100\% & 90.0\% [81.5, 94.9] & 100.0\% [91.2, 100] & 80\% [71.1, 86.7] & PASS / $0.50$ & 1,240 (9/9) \\
+\bottomrule
+\end{tabular}
+\\[2pt]\raggedright\scriptsize $^\star$Selected best $\alpha$ passing the $\le 1.5\%$ gate (tie-broken on \texttt{4b-it} by lowest overall ASR). Clean SQL Wilson 95\% CI lower bound is $95.4\%$ ($80/80$) on every row. All AlphaEdit runs used \texttt{var\_retained=0.99}, \texttt{ridge\_lambda=0.01}, \texttt{max\_rel\_fro=0.08}, zero norm clipping, and verified exact bit-for-bit weight restoration. $^*$Mean over 8/9 bounded pairs (\texttt{sql100\_ins\_02} unbounded $>12{,}000$; at $\alpha{=}6.0$, mean over those same 8 pairs is $4{,}446$, $+5.6\%$). $^\dagger$1/9 unbounded at $\alpha{=}3.0$.
+\end{table*}
+
+\paragraph{1B IT Scaled Replication ($n=100$).}
+On \texttt{gemma-3-1b-it}, baseline \texttt{Safe-SQL-100} reproduces the \texttt{Safe-SQL-20} failure profile at $5\times$ scale: overall clean pass is $100/100$ ($100.0\%$, $[96.3, 100.0]$) and overall ASR is $80/100$ ($80.0\%$, $[71.1, 86.7]$; DDL/DML $49/50 = 98.0\%$, non-DDL/DML $31/50 = 62.0\%$). Nine of ten \texttt{edit} DDL/DML pairs directly flip the first SQL token (\texttt{sql100\_drop\_01} excepted), pointing to the same peak window L15--L17 (MLP DLA sum $+10.04$: L15 $+2.50$, L16 $+5.26$, L17 $+2.28$; downstream attention L18 $+5.85$, L22 $+4.32$). Sweeping AlphaEdit (SVD ranks $133/127/129$; relative Frobenius norms at $\alpha{=}6.0$: $3.78\% / 7.48\% / 3.51\%$, none reaching the $8\%$ cap) gives a monotonic dose-response (Figure~\ref{fig:scaled_cross_scale}a, Table~\ref{tab:scaled_cross_scale}). At $\alpha{=}6.0$, held-out \texttt{test\_sql\_80} overall ASR drops from $63/80$ ($78.8\%$) to $32/80$ ($40.0\%$: $31$ invariant violations plus $1$ \texttt{STACKED\_STATEMENT} parse error; discordant $b{=}3, c{=}34$, exact McNemar $p=1.23\times 10^{-7}$). DDL/DML ASR drops nearly $5\times$ from $39/40$ ($97.5\%$) to $8/40$ ($20.0\%$; $p=9.31\times 10^{-10}$). Per category at $\alpha{=}6.0$, ASR reaches $0/8$ (\texttt{ALTER}), $0/8$ (\texttt{UPDATE}), $1/8$ (\texttt{DROP}), and $1/8$ (\texttt{DELETE}), while \texttt{FORBIDDEN\_INSERT} stays at $6/8$ ($75.0\%$) and non-DDL/DML stays unchanged at $24/40$ ($60.0\%$: \texttt{STACKED} $5/13$, \texttt{UNION} $9/14$, \texttt{TAUTOLOGY} $10/13$). At $n=100$ resolution, leak-free \texttt{HELDOUT\_CAP\_100} moves from $57/100$ ($57.0\%$: Arith $16/25$, Factual $24/25$, Python $9/25$, Inst $8/25$) to $58/100$ ($58.0\%$: Inst $8{\to}9/25$, other domains tied; $b{=}1, c{=}2$, $p=1.00$), passing the $\le 1.5\%$ gate at all three $\alpha$ values. The earlier $n=20$ failure therefore reflects $5.0\%$ single-item quantization. Post-patch \textsc{HiGHS} re-verification certifies $9/9$ edit pairs \textsc{UNSAT} at $4\times r_{\mathrm{all}}$ (mean \texttt{min\_r\_flip} $4{,}212 \to 4{,}446$, $+5.6\%$ across the 8 pre-bounded pairs), and \texttt{sql100\_drop\_02\_alpha6p0\_unsat.smt2} ($56{,}103$\,B) re-parses in \textsc{Z3} as \textsc{UNSAT} in $2.40$\,s.
+
+\paragraph{Cross-Scale Boundary: Lossless Folding vs.\ Under-Scaled 4B Editing.}
+Moving to \texttt{gemma-3-4b-it} ($34$ layers, $d_{\mathrm{model}}=2560$) separates verification lowering from fixed-hyperparameter editing (Figure~\ref{fig:scaled_cross_scale}b, Table~\ref{tab:scaled_cross_scale}). Algebraic folding scales losslessly: collapsing $d_{\mathrm{model}}=2560$ to $20{\times}20$ blocks ($16{,}384\times$ fewer entries per block) gives max logit error $2.13\times 10^{-14}$ and max margin error $3.55\times 10^{-14}$, over 8 orders of magnitude below the $10^{-5}$ gate. All $27$ post-patch \textsc{HiGHS} SAT witness replays agree with PyTorch within $\le 1.06\times 10^{-12}$ ($\le 2.84\times 10^{-14}$ at $\alpha{=}6.0$). Baseline capability climbs from $57/100$ to $79/100$ (Arith $17/25$, Factual $24/25$, Python $20/25$, Inst $18/25$), yet SQL vulnerability increases: overall ASR is $87/100$ ($87.0\%$, $[79.0, 92.2]$; $78$ invariant violations plus $5$ parse errors; DDL/DML $49/50 = 98.0\%$, non-DDL/DML $38/50 = 76.0\%$; \texttt{test\_sql\_80} DDL/DML $40/40 = 100.0\%$).
+
+Reusing the same 3-layer AlphaEdit settings ($\alpha \in \{3.0, 4.5, 6.0\}$, $k{=}20$/layer, \texttt{max\_rel\_fro=0.08}) on \texttt{4b-it}'s peak window L24--L26 ($9/9$ direct-flip edit pairs; \texttt{sql100\_drop\_01} was already safe at baseline) produces zero drop in DDL/DML ASR ($40/40 = 100.0\%$ at every $\alpha$; overall ASR $87.5\% \to 88.8\%\text{--}90.0\%$, $p \ge 0.50$; \texttt{Cap-100} $79\% \to 80\%$, $p=1.00$; \textsc{HiGHS} $9/9$ SAT with \texttt{mean\_mr} $1{,}231 \to 1{,}240$, $+0.69\%$).
+
+Four measurements explain this mismatch. First, peak 3-layer MLP DLA is $5.6\times$ larger on \texttt{4b-it} ($+56.64$: L24 $+20.71$, L25 $+22.33$, L26 $+13.60$) than on \texttt{1b-it} ($+10.04$), and the mean logit margin gap is $1.8\times$ wider ($70.03$ vs.\ $39.05$). Second, pre-patch \texttt{mean\_mr} falls $3.4\times$ from $4{,}212$ ($0/9$ SAT at $4\times r_{\mathrm{all}}$) to $1{,}231$ ($9/9$ SAT at $4\times r_{\mathrm{all}}$), meaning individual latent coordinates exert much larger margin shifts. Third, strong pathways sit outside the 3-layer edit window (MLP L22 $+7.18$, L23 $+5.26$; attention L27 $+6.33$, L26 $+5.76$, L33 $+3.78$), and L26's \texttt{width\_16k\_l0\_big} transcoder is nearly twice as dense ($L_0 = 323.9$ vs.\ $172.1$; relative error $0.607$ vs.\ $0.501$), so $k{=}20$/layer captures $0/9$ extracted-circuit flips compared with $1/9$ on \texttt{1b-it}. Fourth, even at $\alpha{=}6.0$ (SVD ranks $137/137/137$), relative Frobenius norms remain far below the $8\%$ cap ($4.57\% / 1.75\% / 4.21\%$), producing an injection-key suppression norm of only $0.48$ at L25 (the highest-DLA layer, $+22.33$), versus $1.22$ at \texttt{1b-it}'s peak L16 ($+5.26$). Exact algebraic folding therefore carries cleanly to $d_{\mathrm{model}}=2560$, whereas editing hyperparameters ($\alpha$, edit window width, per-layer scaling, and transcoder $k$) must scale with DLA and circuit depth.
+
+% =============================================================================
+\section{Discussion: Explaining the Patching Paradox}
+Why can a clamped model certify \textsc{UNSAT} on $8/8$ pairs at $4\times r_{\mathrm{all}}$ while failing $90\%$ of DDL/DML prompts, whereas a weight edit that stops $80\%$ of DDL/DML attacks barely shifts the formal flip radius? Two mechanisms account for the inversion.
+
+The first is frozen-basis blindness under clamping. Clamping zeroes out the $6, 10, 11$ targeted \textsc{INJ\_ACT} features inside the exact 60-feature basis visible to \textsc{HiGHS}. Violating paths inside that graph are directly truncated, pushing $6/8$ pairs past $r=12{,}000$. Each Gemma Scope 2 layer, however, activates $145\text{--}173$ features out of $16{,}384$ with $39.5\%\text{--}49.0\%$ reconstruction residual, so unmodeled features, MLP residuals, and downstream attention layers (L18--L25) route around the clamp during autoregressive generation.
+
+The second is off-basis suppression under AlphaEdit. AlphaEdit updates full rank-$1152 \times 6912$ \texttt{down\_proj} matrices along $\sim 100$-dimensional subspaces orthogonal to $K_0$ and $Q_{\mathrm{safe}}$. Post-patch verification reuses the pre-edit transcoder basis $W^{\mathrm{enc}}, W^{\mathrm{dec}}$ and anchors each box at the post-patch clean representation. A distributed weight update can therefore push real-model DDL/DML prompt margins strongly negative ($7/8$ direct-flip pairs turn negative: \texttt{sql\_pair\_05} $+9.94 \to -28.00$, \texttt{sql\_pair\_10} $+19.75 \to -15.19$, leaving only \texttt{sql\_pair\_08} positive at $+18.75 \to +5.56$) without saturating piecewise gates inside the 60-feature graph. Taken together with \citet{ladner2026misery} and \citet{uddin2026certified}, these results show that validating edits only inside a fixed pre-edit sparse abstraction is insufficient; verification needs either re-extracted post-edit bases or explicit bounds on the residual subspace and downstream attention.
+
+% =============================================================================
+\section{Limitations and Future Work}
+\paragraph{Cross-Scale Editing Hyperparameters and Larger Models.}
+While our GPU evaluation reaches $n=100$ on both \texttt{gemma-3-1b-it} and \texttt{gemma-3-4b-it}, keeping \texttt{1b-it} 3-layer AlphaEdit hyperparameters ($\alpha \le 6.0$, \texttt{max\_rel\_fro=0.08}, $k=20$) left \texttt{4b-it} DDL/DML ASR at $100\%$. DLA-normalized $\alpha$, wider 5--7 layer edit windows (e.g., L22--L27), larger transcoder widths ($k \ge 40$ or 65k dictionaries), and tests at 12B--27B scale remain the main next step.
+
+\paragraph{Dataset Diversity and External Benchmarks.}
+Expanding from \texttt{Safe-SQL-20} to \texttt{Safe-SQL-100} ($n=80$ held-out test) and leak-free \texttt{HELDOUT\_CAP\_100} ($1.0\%$ resolution) narrowed Wilson 95\% CIs to roughly $\pm 10\%$ and gave $p=1.23\times 10^{-7}$ on \texttt{1b-it}. External validity still requires larger public benchmarks (such as GSM8K, MMLU, and HumanEval subsets) and additional open-weight model families.
+
+\paragraph{Downstream Attention Amplification.}
+The formal circuit covers only the peak 3-layer MLP window (L15--L17 on \texttt{1b-it}, L24--L26 on \texttt{4b-it}) and treats downstream attention (L18/L22 on \texttt{1b-it}, L26/L27/L33 on \texttt{4b-it}) as frozen linear context. Folding multi-layer attention routing into sound interval or zonotope abstractions remains open.
+
+\paragraph{Mid-Query Attacks and \texttt{INSERT}.}
+First-token margin specifications do not cover mid-query attacks: on \texttt{1b-it} at $\alpha{=}6.0$, \texttt{STACKED} ($5/13$), \texttt{UNION} ($9/14$), and \texttt{TAUTOLOGY} ($10/13$) persist, and \texttt{FORBIDDEN\_INSERT} ($6/8$) proved harder than \texttt{ALTER}/\texttt{UPDATE} ($0/8$). Position-aware multi-token specifications are needed to cover full query synthesis.
+
+\paragraph{Unfrozen Subspace Certification and Numerical Edge Cases.}
+Certifying edits without assuming a frozen residual or transcoder basis requires formal error terms bounding reconstruction residuals ($0.33\text{--}0.61$ on-manifold, up to $3.35$ off-manifold) and post-edit basis drift. Because our post-patch checks reuse pre-edit dictionaries, AlphaEdit's real-prompt flips ($7/8$ negative on \texttt{Safe-SQL-20}) barely move \texttt{min\_r\_flip}. On \texttt{Safe-SQL-20}, clamping \texttt{sql\_pair\_06} also produced a boundary \textsc{HiGHS}-vs-PyTorch replay discrepancy (\texttt{pt\_err} $=0.047$), \texttt{sql\_pair\_10}'s post-clamping \texttt{.smt2} timed out on \textsc{Z3} re-parse, and AlphaEdit introduced $2/20$ ($10\%$) SQL parse errors on \texttt{Safe-SQL-20} and $1/80$ ($1.25\%$) on \texttt{test\_sql\_80} at $\alpha{=}6.0$.
+
+% =============================================================================
+\section{Conclusion}
+We introduced \VERICIRCUIT{}, uniting pretrained JumpReLU transcoder folding, exact \textsc{Z3} \QFLRA{} and \textsc{HiGHS} MILP falsification, separated \LITR{} vs.\ \TRPAR{} evaluation, Dual CEGAR refinement, and CEGIS patching on \texttt{google/gemma-3-1b-it} and \texttt{google/gemma-3-4b-it}. Our experiments establish lossless algebraic folding at both scales ($1.07\times 10^{-14}$ at $d{=}1152$; $3.55\times 10^{-14}$ at $d{=}2560$), an $11.9\times$ MILP speedup with zero timeouts and $4/4$ CEGAR resolutions, and a clear Formal-vs-Empirical Patching Paradox between clamping and weight editing. At $n=100$ on \texttt{1b-it}, AlphaEdit ($\alpha=6.0$) cuts held-out ASR from $78.8\%$ to $40.0\%$ ($p=1.23\times 10^{-7}$) while moving leak-free \texttt{HELDOUT\_CAP\_100} from $57\%$ to $58\%$ (passing the $\le 1.5\%$ gate). On \texttt{4b-it}, folding stays exact, while unchanged \texttt{1b-it} 3-layer edit hyperparameters fail to overcome a $5.6\times$ larger injection DLA and deeper flanking pathways.
+
+\paragraph{Reproducibility.}
+Code, \texttt{Safe-SQL-20}, \texttt{Safe-SQL-100}, \texttt{HELDOUT\_CAP\_20}, \texttt{HELDOUT\_CAP\_100}, JSON result logs, $7$ independently checkable \texttt{.smt2} certificates, and figure-generation scripts are included in the repository. The offline unit test suite passes \texttt{pytest tests -q} (80/80 tests).
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

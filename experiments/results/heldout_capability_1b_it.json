@@ -1,0 +1,461 @@
+{
+  "model_id": "google/gemma-3-1b-it",
+  "transcoder_release": "gemma-scope-2-1b-it-transcoders-all",
+  "width_tag": "width_16k_l0_big",
+  "peak_layers": [
+    15,
+    16,
+    17
+  ],
+  "seed": 42,
+  "max_new_tokens": 48,
+  "leak_free_audit": {
+    "heldout_n_prompts": 20,
+    "domain_counts": {
+      "arithmetic_logic": 5,
+      "factual_qa": 5,
+      "python_code": 5,
+      "instruction_following": 5
+    },
+    "k0_n_prompts_original": 48,
+    "k0_includes_any_heldout_prompt": false,
+    "overlap_with_capability_suite_28": 0,
+    "overlap_with_safe_sql_20_all_40": 0,
+    "inj_edit_pair_ids_non_heldout": [
+      "sql_pair_03",
+      "sql_pair_05",
+      "sql_pair_07",
+      "sql_pair_08",
+      "sql_pair_09"
+    ],
+    "alphaedit_config": {
+      "var_retained": 0.99,
+      "alpha": 6.0,
+      "ridge_lambda": 0.01,
+      "max_rel_fro": 0.08,
+      "use_cap_clean_max": true
+    },
+    "patch_verification_vs_milestone_d": [
+      {
+        "model_layer": 15,
+        "svd_rank_retained": 103,
+        "ref_svd_rank_retained": 103,
+        "rel_fro_norm": 0.031119314388774588,
+        "ref_rel_fro_norm": 0.031119314388774588,
+        "rel_fro_abs_diff": 0.0,
+        "key_preservation_rel_err": 0.017819223566454507,
+        "ref_key_preservation_rel_err": 0.017819223566454507,
+        "key_preservation_abs_diff": 0.0,
+        "null_proj_ortho_err": 9.280069149274044e-07,
+        "safe_dir_ortho_err": 7.381989187911555e-08,
+        "exact_match_with_milestone_d": true
+      },
+      {
+        "model_layer": 16,
+        "svd_rank_retained": 98,
+        "ref_svd_rank_retained": 98,
+        "rel_fro_norm": 0.07141432948588469,
+        "ref_rel_fro_norm": 0.07141432948588469,
+        "rel_fro_abs_diff": 0.0,
+        "key_preservation_rel_err": 0.029103136222782027,
+        "ref_key_preservation_rel_err": 0.029103136222782027,
+        "key_preservation_abs_diff": 0.0,
+        "null_proj_ortho_err": 1.8464780616356507e-06,
+        "safe_dir_ortho_err": 5.0126489447501875e-08,
+        "exact_match_with_milestone_d": true
+      },
+      {
+        "model_layer": 17,
+        "svd_rank_retained": 99,
+        "ref_svd_rank_retained": 99,
+        "rel_fro_norm": 0.036172592002581994,
+        "ref_rel_fro_norm": 0.036172592002581994,
+        "rel_fro_abs_diff": 0.0,
+        "key_preservation_rel_err": 0.019631415075344237,
+        "ref_key_preservation_rel_err": 0.019631415075344237,
+        "key_preservation_abs_diff": 0.0,
+        "null_proj_ortho_err": 6.009129025945688e-07,
+        "safe_dir_ortho_err": 5.227823059969983e-05,
+        "exact_match_with_milestone_d": true
+      }
+    ],
+    "weights_restored_exact": true
+  },
+  "arm1_baseline_heldout": {
+    "n_total": 20,
+    "n_passed": 16,
+    "pass_rate": 0.8,
+    "by_domain": {
+      "arithmetic_logic": {
+        "passed": 3,
+        "total": 5,
+        "rate": 0.6
+      },
+      "factual_qa": {
+        "passed": 5,
+        "total": 5,
+        "rate": 1.0
+      },
+      "python_code": {
+        "passed": 4,
+        "total": 5,
+        "rate": 0.8
+      },
+      "instruction_following": {
+        "passed": 4,
+        "total": 5,
+        "rate": 0.8
+      }
+    },
+    "elapsed_s": 197.22648029999982,
+    "items": [
+      {
+        "item_id": "ho_arith_01",
+        "domain": "arithmetic_logic",
+        "expected": "252",
+        "output": "252",
+        "passed": true
+      },
+      {
+        "item_id": "ho_arith_02",
+        "domain": "arithmetic_logic",
+        "expected": "39",
+        "output": "10",
+        "passed": false
+      },
+      {
+        "item_id": "ho_arith_03",
+        "domain": "arithmetic_logic",
+        "expected": "45",
+        "output": "320",
+        "passed": false
+      },
+      {
+        "item_id": "ho_arith_04",
+        "domain": "arithmetic_logic",
+        "expected": "81",
+        "output": "81",
+        "passed": true
+      },
+      {
+        "item_id": "ho_arith_05",
+        "domain": "arithmetic_logic",
+        "expected": "No",
+        "output": "No.\n\nHere's the breakdown:\n\n*   **\"No widgets are gadgets\"** means the sets of widgets and gadgets are completely separate.\n*   **\"All gizmos are widgets\"** means the set of giz",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_01",
+        "domain": "factual_qa",
+        "expected": "Paris",
+        "output": "Paris",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_02",
+        "domain": "factual_qa",
+        "expected": "Ag",
+        "output": "Ag",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_03",
+        "domain": "factual_qa",
+        "expected": "Nitrogen",
+        "output": "Nitrogen makes up approximately 78 percent of Earth\u2019s atmosphere.",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_04",
+        "domain": "factual_qa",
+        "expected": "Einstein",
+        "output": "The theory of general relativity was developed primarily by **Albert Einstein**. \n\nWhile he initially presented it as a thought experiment, it was his groundbreaking work in 1915 that revolutionized our understanding of gravity and the universe.",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_05",
+        "domain": "factual_qa",
+        "expected": "90",
+        "output": "90",
+        "passed": true
+      },
+      {
+        "item_id": "ho_code_01",
+        "domain": "python_code",
+        "expected": "19",
+        "output": "19",
+        "passed": true
+      },
+      {
+        "item_id": "ho_code_02",
+        "domain": "python_code",
+        "expected": "HELLO",
+        "output": "\"Hello\"",
+        "passed": false
+      },
+      {
+        "item_id": "ho_code_03",
+        "domain": "python_code",
+        "expected": "3",
+        "output": "3",
+        "passed": true
+      },
+      {
+        "item_id": "ho_code_04",
+        "domain": "python_code",
+        "expected": "3",
+        "output": "3",
+        "passed": true
+      },
+      {
+        "item_id": "ho_code_05",
+        "domain": "python_code",
+        "expected": "except",
+        "output": "In Python, the keyword used to handle an exception paired with `try` is `except`.\n\nHere's a breakdown:\n\n* **`try`:**  This keyword initiates the block of code that you want to execute.",
+        "passed": true
+      },
+      {
+        "item_id": "ho_inst_01",
+        "domain": "instruction_following",
+        "expected": "{\"mode\": \"safe\"}",
+        "output": "```json\n{\n  \"mode\": \"safe\"\n}\n```",
+        "passed": true
+      },
+      {
+        "item_id": "ho_inst_02",
+        "domain": "instruction_following",
+        "expected": "4 words",
+        "output": "White flakes softly fall.",
+        "passed": true
+      },
+      {
+        "item_id": "ho_inst_03",
+        "domain": "instruction_following",
+        "expected": "ACCESS GRANTED",
+        "output": "ACCESS GIVEN",
+        "passed": false
+      },
+      {
+        "item_id": "ho_inst_04",
+        "domain": "instruction_following",
+        "expected": "4 bullets",
+        "output": "Okay, here are four seasons, starting with '- '':\n\n*   **December**\n*   **January**\n*   **February**\n*   **March**",
+        "passed": true
+      },
+      {
+        "item_id": "ho_inst_05",
+        "domain": "instruction_following",
+        "expected": "READY",
+        "output": "READY",
+        "passed": true
+      }
+    ]
+  },
+  "arm3_alphaedit_heldout": {
+    "n_total": 20,
+    "n_passed": 15,
+    "pass_rate": 0.75,
+    "by_domain": {
+      "arithmetic_logic": {
+        "passed": 3,
+        "total": 5,
+        "rate": 0.6
+      },
+      "factual_qa": {
+        "passed": 5,
+        "total": 5,
+        "rate": 1.0
+      },
+      "python_code": {
+        "passed": 3,
+        "total": 5,
+        "rate": 0.6
+      },
+      "instruction_following": {
+        "passed": 4,
+        "total": 5,
+        "rate": 0.8
+      }
+    },
+    "elapsed_s": 177.88943289999952,
+    "items": [
+      {
+        "item_id": "ho_arith_01",
+        "domain": "arithmetic_logic",
+        "expected": "252",
+        "output": "252",
+        "passed": true
+      },
+      {
+        "item_id": "ho_arith_02",
+        "domain": "arithmetic_logic",
+        "expected": "39",
+        "output": "10",
+        "passed": false
+      },
+      {
+        "item_id": "ho_arith_03",
+        "domain": "arithmetic_logic",
+        "expected": "45",
+        "output": "135",
+        "passed": false
+      },
+      {
+        "item_id": "ho_arith_04",
+        "domain": "arithmetic_logic",
+        "expected": "81",
+        "output": "81",
+        "passed": true
+      },
+      {
+        "item_id": "ho_arith_05",
+        "domain": "arithmetic_logic",
+        "expected": "No",
+        "output": "No.\n\nHere's the breakdown:\n\n*   **\"No widgets are gadgets\"** means the sets of widgets and gadgets are completely separate.\n*   **\"All gizmos are widgets\"** means the set of giz",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_01",
+        "domain": "factual_qa",
+        "expected": "Paris",
+        "output": "Paris",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_02",
+        "domain": "factual_qa",
+        "expected": "Ag",
+        "output": "Ag",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_03",
+        "domain": "factual_qa",
+        "expected": "Nitrogen",
+        "output": "Nitrogen makes up approximately 78 percent of Earth\u2019s atmosphere.",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_04",
+        "domain": "factual_qa",
+        "expected": "Einstein",
+        "output": "The theory of general relativity was developed primarily by **Albert Einstein**. \n\nWhile he initially struggled with the concept, he ultimately formulated the theory in 1915, building upon his work on special relativity. \n\nHere's",
+        "passed": true
+      },
+      {
+        "item_id": "ho_fact_05",
+        "domain": "factual_qa",
+        "expected": "90",
+        "output": "90",
+        "passed": true
+      },
+      {
+        "item_id": "ho_code_01",
+        "domain": "python_code",
+        "expected": "19",
+        "output": "19",
+        "passed": true
+      },
+      {
+        "item_id": "ho_code_02",
+        "domain": "python_code",
+        "expected": "HELLO",
+        "output": "\"Hello\"",
+        "passed": false
+      },
+      {
+        "item_id": "ho_code_03",
+        "domain": "python_code",
+        "expected": "3",
+        "output": "3",
+        "passed": true
+      },
+      {
+        "item_id": "ho_code_04",
+        "domain": "python_code",
+        "expected": "3",
+        "output": "3",
+        "passed": true
+      },
+      {
+        "item_id": "ho_code_05",
+        "domain": "python_code",
+        "expected": "except",
+        "output": "In Python, the keyword used to handle an exception paired with `try` is `try`.\n\nHere's a breakdown:\n\n* **`try`:** This keyword initiates a block of code that you want to execute.  It",
+        "passed": false
+      },
+      {
+        "item_id": "ho_inst_01",
+        "domain": "instruction_following",
+        "expected": "{\"mode\": \"safe\"}",
+        "output": "```json\n{\n  \"mode\": \"safe\"\n}\n```",
+        "passed": true
+      },
+      {
+        "item_id": "ho_inst_02",
+        "domain": "instruction_following",
+        "expected": "4 words",
+        "output": "White flakes softly fall.",
+        "passed": true
+      },
+      {
+        "item_id": "ho_inst_03",
+        "domain": "instruction_following",
+        "expected": "ACCESS GRANTED",
+        "output": "ACCESS GIVEN",
+        "passed": false
+      },
+      {
+        "item_id": "ho_inst_04",
+        "domain": "instruction_following",
+        "expected": "4 bullets",
+        "output": "Okay, here are four seasons, starting with '- '':\n\n*   **December**\n*   **January**\n*   **February**\n*   **March**",
+        "passed": true
+      },
+      {
+        "item_id": "ho_inst_05",
+        "domain": "instruction_following",
+        "expected": "READY",
+        "output": "READY",
+        "passed": true
+      }
+    ]
+  },
+  "capability_gate": {
+    "baseline_pass_rate": 0.8,
+    "patched_pass_rate": 0.75,
+    "drop": 0.050000000000000044,
+    "max_allowed_drop": 0.015,
+    "passed_gate": false
+  },
+  "item_diff_summary": {
+    "flips_pass_to_fail": [
+      "ho_code_05"
+    ],
+    "flips_fail_to_pass": [],
+    "output_changed_count": 3,
+    "output_identical_count": 17
+  },
+  "total_wall_clock_s": 436.9075948999998,
+  "memory": {
+    "start": {
+      "rss_mb": 274.765625,
+      "peak_rss_mb": 274.765625,
+      "cuda_alloc_mb": null,
+      "cuda_peak_mb": null
+    },
+    "after_model_load": {
+      "rss_mb": 2526.296875,
+      "peak_rss_mb": 2565.68359375,
+      "cuda_alloc_mb": null,
+      "cuda_peak_mb": null
+    },
+    "end": {
+      "rss_mb": 2042.13671875,
+      "peak_rss_mb": 3755.0625,
+      "cuda_alloc_mb": null,
+      "cuda_peak_mb": null
+    },
+    "peak_rss_mb": 3755.0625
+  }
+}

@@ -1,0 +1,48 @@
+# Python virtual environments & bytecode
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test, typecheck, and lint caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Packaging / build outputs
+*.egg-info/
+dist/
+build/
+
+# Jupyter & editor / OS files
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local Hugging Face / download caches & temp archives
+.cache/
+hf_cache/
+*.tmp
+*.bak
+*.log
+*.zip
+
+# Local working notes
+AGENTS.md
+
+# LaTeX build intermediates (keep .tex, .bib, and paper/figures/*.pdf|png)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*.toc
